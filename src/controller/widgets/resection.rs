@@ -1,4 +1,4 @@
-use egui::{ComboBox, Grid, Ui};
+use egui::{ComboBox, Grid, Slider, Ui};
 
 use crate::{asset::volume_fraction::VolumeFractionBuffer, controller::icons};
 
@@ -6,11 +6,16 @@ use crate::{asset::volume_fraction::VolumeFractionBuffer, controller::icons};
 pub struct ResectionWidget {
     enabled: bool,
     volume: usize,
+    radius: u32,
 }
 
 impl ResectionWidget {
     pub fn new() -> Self {
-        Self::default()
+        Self { radius: 5, ..Default::default() }
+    }
+
+    pub fn radius(&self) -> u32 {
+        self.radius
     }
 
     pub fn enabled(&self) -> bool {
@@ -49,6 +54,10 @@ impl ResectionWidget {
                     "Toggle resection mode. While active, left-clicking on the \
                      volume selects the hit voxel instead of rotating the camera.",
                 );
+                ui.end_row();
+
+                ui.label("Radius").on_hover_text("Brush radius in voxels (1 voxel = 1 mm on BraTS).");
+                ui.add(Slider::new(&mut self.radius, 1..=20).suffix(" vox"));
                 ui.end_row();
 
                 ui.label("Volume")

@@ -78,7 +78,7 @@ impl Renderer {
         controller: &mut Controller,
     ) -> RenderOutcome {
         if let Some((volume_id, voxel)) = self.volume.take_pick() {
-            self.asset.add_resection_voxel(gpu, volume_id, voxel);
+            self.asset.add_resection_sphere(gpu, volume_id, voxel, controller.resection().radius());
         }
 
         self.surface.maybe_reconfigure(gpu, controller.settings());

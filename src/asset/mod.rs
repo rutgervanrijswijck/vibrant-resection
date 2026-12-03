@@ -15,7 +15,7 @@ pub mod volume_mask;
 use std::f32::consts::PI;
 
 use environment::Environment;
-use glam::{Mat4, UVec3};
+use glam::{IVec3, Mat4, UVec3};
 use line::LineBuffer;
 use tractography::Tractography;
 use volume::{PhysicalVolume, SLOTS};
@@ -344,6 +344,28 @@ impl Asset {
         volume.settings_mut().mask = mask_index;
         volume.settings_mut().masked = true;
         self.pending_change = true;
+    }
+
+    /// Adds every voxel within `radius` of `center` to the resection mask.
+    pub fn add_resection_sphere(&mut self, gpu: &Gpu, volume_id: u64, center: UVec3, radius: u32) {
+        let r = radius as i32;
+        for dz in -r..=r {
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    // Skip the corners of the cube: only keep points inside the sphere.
+                    if dx * dx + dy * dy + dz * dz > r * r {
+                        continue;
+                    }
+                    let p = center.as_ivec3() + IVec3::new(dx, dy, dz);
+                    // Skip points past the lower edge of the volume
+                    // (set_voxel already checks the upper edge).
+                    if p.cmplt(IVec3::ZERO).any() {
+                        continue;
+                    }
+                    self.add_resection_voxel(gpu, volume_id, p.as_uvec3());
+                }
+            }
+        }
     }
 
     pub fn changed(&self) -> bool {
