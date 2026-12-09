@@ -108,6 +108,24 @@ impl VolumeMaskBuffer {
         Self::from_texture_settings(texture, settings)
     }
 
+    /// Resets the 3D mask texture to all zeros on the GPU, preserving its
+    /// dimensions and settings.
+    pub fn clear(&mut self, gpu: &Gpu) {
+        let size = self.texture.size();
+        self.texture.destroy();
+        self.texture = gpu.device().create_texture(&TextureDescriptor {
+            label: Some(type_name::<Self>()),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D3,
+            format: TextureFormat::R16Float,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.view = self.texture.create_view(&TextureViewDescriptor::default());
+    }
+
     /// Updates a single voxel in the 3D mask texture on the GPU.
     pub fn set_voxel(&self, gpu: &Gpu, voxel: UVec3, value: f32) {
         let size = self.texture.size();

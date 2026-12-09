@@ -12,7 +12,7 @@ pub mod volume;
 pub mod volume_fraction;
 pub mod volume_mask;
 
-use std::f32::consts::PI;
+use std::{collections::HashMap, f32::consts::PI};
 
 use environment::Environment;
 use glam::{IVec3, Mat4, UVec3};
@@ -25,7 +25,7 @@ use crate::{
         colormap::Colormap, crop::CropBuffer, hdri::HdriBuffer, radiance::GaussianRadianceBuffer,
         volume_fraction::VolumeFractionBuffer, volume_mask::VolumeMaskBuffer,
     },
-    controller::{settings::RenderMode, Controller},
+    controller::{settings::RenderMode, widgets::resection::ResectionAction, Controller},
     file::FileStage,
     gpu::Gpu,
 };
@@ -66,6 +66,8 @@ pub struct Asset {
 
     pub changed: bool,
     pending_change: bool,
+    /// Per-volume stack of `(center, radius)` resection spheres for undo/reset.
+    resection_history: HashMap<u64, Vec<(UVec3, u32)>>,
 }
 
 impl Asset {
@@ -89,11 +91,22 @@ impl Asset {
             cascade_key: None,
             changed: false,
             pending_change: false,
+            resection_history: HashMap::new(),
         }
     }
 
     pub fn update(&mut self, gpu: &Gpu, controller: &mut Controller) {
         self.changed = std::mem::take(&mut self.pending_change);
+
+        if let Some(action) = controller.take_resection_action() {
+            if let Some(volume) = self.volumes.get(controller.resection().volume()) {
+                let volume_id = volume.settings().id;
+                match action {
+                    ResectionAction::Undo => self.undo_resection(gpu, volume_id),
+                    ResectionAction::Reset => self.reset_resection(gpu, volume_id),
+                }
+            }
+        }
 
         let had_pending = FileStage::has_pending();
 
@@ -346,25 +359,121 @@ impl Asset {
         self.pending_change = true;
     }
 
-    /// Adds every voxel within `radius` of `center` to the resection mask.
+    /// Adds every voxel within `radius` of `center` to the resection mask,
+    /// recording the step so it can be undone or reset.
     pub fn add_resection_sphere(&mut self, gpu: &Gpu, volume_id: u64, center: UVec3, radius: u32) {
+        let Some(volume) = self.volumes.iter_mut().find(|v| v.settings().id == volume_id) else {
+            return;
+        };
+
+        let mask_name = format!("Resection ({})", volume.settings().name);
+        let mask_index = match self.masks.iter().position(|m| m.settings().name == mask_name) {
+            Some(index) => index,
+            None => {
+                let mask = VolumeMaskBuffer::empty(gpu, mask_name, volume.size());
+                self.masks.push(mask);
+                self.masks.len() - 1
+            }
+        };
+
+        let mask = &self.masks[mask_index];
         let r = radius as i32;
         for dz in -r..=r {
             for dy in -r..=r {
                 for dx in -r..=r {
-                    // Skip the corners of the cube: only keep points inside the sphere.
                     if dx * dx + dy * dy + dz * dz > r * r {
                         continue;
                     }
                     let p = center.as_ivec3() + IVec3::new(dx, dy, dz);
-                    // Skip points past the lower edge of the volume
-                    // (set_voxel already checks the upper edge).
                     if p.cmplt(IVec3::ZERO).any() {
                         continue;
                     }
-                    self.add_resection_voxel(gpu, volume_id, p.as_uvec3());
+                    mask.set_voxel(gpu, p.as_uvec3(), 1.0);
                 }
             }
+        }
+
+        volume.settings_mut().mask = mask_index;
+        volume.settings_mut().masked = true;
+        self.resection_history
+            .entry(volume_id)
+            .or_default()
+            .push((center, radius));
+        self.pending_change = true;
+    }
+
+    /// Whether the volume with `volume_id` has any resection steps to undo or reset.
+    pub fn has_resection_history(&self, volume_id: u64) -> bool {
+        self.resection_history
+            .get(&volume_id)
+            .is_some_and(|history| !history.is_empty())
+    }
+
+    /// Undoes the last resection sphere on the volume with `volume_id`,
+    /// preserving voxels that remain covered by earlier spheres.
+    pub fn undo_resection(&mut self, gpu: &Gpu, volume_id: u64) {
+        let Some((center, radius)) = self
+            .resection_history
+            .get_mut(&volume_id)
+            .and_then(Vec::pop)
+        else {
+            return;
+        };
+
+        let Some(volume) = self.volumes.iter().find(|v| v.settings().id == volume_id) else {
+            return;
+        };
+        let mask_name = format!("Resection ({})", volume.settings().name);
+        let Some(mask) = self.masks.iter().find(|m| m.settings().name == mask_name) else {
+            return;
+        };
+
+        let remaining = self
+            .resection_history
+            .get(&volume_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+
+        let r = radius as i32;
+        for dz in -r..=r {
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx * dx + dy * dy + dz * dz > r * r {
+                        continue;
+                    }
+                    let p = center.as_ivec3() + IVec3::new(dx, dy, dz);
+                    if p.cmplt(IVec3::ZERO).any() {
+                        continue;
+                    }
+                    let covered = remaining.iter().any(|&(c, rad)| {
+                        let d = p - c.as_ivec3();
+                        d.length_squared() <= (rad as i32) * (rad as i32)
+                    });
+                    if !covered {
+                        mask.set_voxel(gpu, p.as_uvec3(), 0.0);
+                    }
+                }
+            }
+        }
+
+        self.changed = true;
+    }
+
+    /// Clears the entire resection mask and history for the volume with `volume_id`.
+    pub fn reset_resection(&mut self, gpu: &Gpu, volume_id: u64) {
+        self.resection_history.remove(&volume_id);
+
+        let Some(volume) = self.volumes.iter().find(|v| v.settings().id == volume_id) else {
+            return;
+        };
+        let mask_name = format!("Resection ({})", volume.settings().name);
+        if let Some(mask) = self
+            .masks
+            .iter_mut()
+            .find(|m| m.settings().name == mask_name)
+        {
+            mask.clear(gpu);
+            self.changed = true;
         }
     }
 

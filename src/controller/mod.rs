@@ -23,8 +23,12 @@ use winit::dpi::PhysicalSize;
 
 use crate::controller::widgets::controls::ControlsWidget;
 use crate::controller::widgets::{
-    crop::CropWidget, masks::MasksWidget, rendering::RenderingWidget, resection::ResectionWidget,
-    tractography::TractographyWidget, volumes::VolumesWidget,
+    crop::CropWidget,
+    masks::MasksWidget,
+    rendering::RenderingWidget,
+    resection::{ResectionAction, ResectionWidget},
+    tractography::TractographyWidget,
+    volumes::VolumesWidget,
 };
 use crate::{asset::Asset, file::FileStage, gpu::warmup, surface::accumulate::AccumulationStatus};
 
@@ -146,7 +150,7 @@ impl egui_dock::TabViewer for ControllerTabViewer<'_> {
                 );
             }
             Tab::Resection => {
-                self.resection_widget.show(ui, &self.asset.volumes);
+                self.resection_widget.show(ui, self.asset);
             }
             Tab::Controls => {
                 self.controls_widget.show(ui);
@@ -250,6 +254,10 @@ impl Controller {
 
     pub fn take_resection_click(&mut self) -> Option<Vec2> {
         self.resection_click.take()
+    }
+
+    pub fn take_resection_action(&mut self) -> Option<ResectionAction> {
+        self.resection_widget.take_action()
     }
 
     /// Bring the tab responsible for a data kind to the front. Called from
