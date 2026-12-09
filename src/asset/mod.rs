@@ -100,14 +100,17 @@ impl Asset {
 
         if let Some(action) = controller.take_resection_action() {
             if let Some(volume) = self.volumes.get(controller.resection().volume()) {
-                let volume_id = volume.settings().id;
-                match action {
-                    ResectionAction::Undo => self.undo_resection(gpu, volume_id),
-                    ResectionAction::Reset => self.reset_resection(gpu, volume_id),
+                let mut ids = vec![volume.settings().id];
+                ids.extend(controller.resection().linked_volumes().iter().copied());
+                for id in ids {
+                    match action {
+                        ResectionAction::Undo => self.undo_resection(gpu, id),
+                        ResectionAction::Reset => self.reset_resection(gpu, id),
+                    }
                 }
             }
         }
-
+    
         let had_pending = FileStage::has_pending();
 
         FileStage::on_lines(|lines| {
