@@ -79,7 +79,8 @@ impl Renderer {
     ) -> RenderOutcome {
         if let Some((volume_id, voxel)) = self.volume.take_pick() {
             let radius = controller.resection().radius();
-            self.asset.add_resection_sphere(gpu, volume_id, voxel, radius);
+            self.asset
+                .add_resection_sphere(gpu, volume_id, voxel, radius);
             for &id in controller.resection().linked_volumes() {
                 if id != volume_id {
                     self.asset.add_resection_sphere(gpu, id, voxel, radius);
@@ -186,9 +187,10 @@ impl Renderer {
                 }
             }
 
-            let pick_volume = controller
-                .take_resection_click()
-                .and_then(|ndc| self.volume.pick(gpu, &mut cmd, controller, &self.asset, frame, ndc));
+            let pick_volume = controller.take_resection_click().and_then(|ndc| {
+                self.volume
+                    .pick(gpu, &mut cmd, controller, &self.asset, frame, ndc)
+            });
 
             // Fold the fresh sample into the running mean (when accumulating)
             // and hand back the buffer the present/export passes tone map.

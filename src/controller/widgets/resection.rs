@@ -113,9 +113,8 @@ impl ResectionWidget {
                 ui.add(Slider::new(&mut self.radius, 1..=20).suffix(" vox"));
                 ui.end_row();
 
-                ui.label("Volumes").on_hover_text(
-                    "Volumes where the resection takes place.",
-                );
+                ui.label("Volumes")
+                    .on_hover_text("Volumes where the resection takes place.");
                 ComboBox::from_id_salt("ResectionVolumes")
                     .selected_text(summary)
                     .width(ui.available_width())
@@ -124,7 +123,7 @@ impl ResectionWidget {
                         for volume in volumes.iter() {
                             let id = volume.settings().id;
                             let mut checked = self.selected.contains(&id);
-                            let label = volume.settings().name.clone();                            
+                            let label = volume.settings().name.clone();
                             let can_change = !(checked && self.selected.len() == 1);
                             let response =
                                 ui.add_enabled(can_change, Checkbox::new(&mut checked, label));
