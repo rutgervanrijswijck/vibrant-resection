@@ -339,12 +339,20 @@ impl Asset {
     /// Adds `voxel` to the resection mask for the volume with `volume_id`,
     /// creating and attaching the mask on first use.
     pub fn add_resection_voxel(&mut self, gpu: &Gpu, volume_id: u64, voxel: UVec3) {
-        let Some(volume) = self.volumes.iter_mut().find(|v| v.settings().id == volume_id) else {
+        let Some(volume) = self
+            .volumes
+            .iter_mut()
+            .find(|v| v.settings().id == volume_id)
+        else {
             return;
         };
 
         let mask_name = format!("Resection ({})", volume.settings().name);
-        let mask_index = match self.masks.iter().position(|m| m.settings().name == mask_name) {
+        let mask_index = match self
+            .masks
+            .iter()
+            .position(|m| m.settings().name == mask_name)
+        {
             Some(index) => index,
             None => {
                 let mask = VolumeMaskBuffer::empty(gpu, mask_name, volume.size());
@@ -362,12 +370,20 @@ impl Asset {
     /// Adds every voxel within `radius` of `center` to the resection mask,
     /// recording the step so it can be undone or reset.
     pub fn add_resection_sphere(&mut self, gpu: &Gpu, volume_id: u64, center: UVec3, radius: u32) {
-        let Some(volume) = self.volumes.iter_mut().find(|v| v.settings().id == volume_id) else {
+        let Some(volume) = self
+            .volumes
+            .iter_mut()
+            .find(|v| v.settings().id == volume_id)
+        else {
             return;
         };
 
         let mask_name = format!("Resection ({})", volume.settings().name);
-        let mask_index = match self.masks.iter().position(|m| m.settings().name == mask_name) {
+        let mask_index = match self
+            .masks
+            .iter()
+            .position(|m| m.settings().name == mask_name)
+        {
             Some(index) => index,
             None => {
                 let mask = VolumeMaskBuffer::empty(gpu, mask_name, volume.size());
@@ -402,7 +418,13 @@ impl Asset {
         self.pending_change = true;
     }
 
-    /// Whether the volume with `volume_id` has any resection steps to undo or reset.
+    pub fn resection_spheres(&self, volume_id: u64) -> &[(UVec3, u32)] {
+        self.resection_history
+            .get(&volume_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
     pub fn has_resection_history(&self, volume_id: u64) -> bool {
         self.resection_history
             .get(&volume_id)

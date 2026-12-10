@@ -1,6 +1,6 @@
-use egui::{Button, ComboBox, Grid, Slider, Ui};
+use egui::{Button, Color32, ComboBox, Grid, Slider, Ui};
 
-use crate::{asset::Asset, controller::icons};
+use crate::{asset::Asset, controller::icons, metrics::ResectionMetrics};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResectionAction {
@@ -14,6 +14,8 @@ pub struct ResectionWidget {
     volume: usize,
     radius: u32,
     pending_action: Option<ResectionAction>,
+    metrics: ResectionMetrics,
+    binary_mode: bool,
 }
 
 impl ResectionWidget {
@@ -40,8 +42,17 @@ impl ResectionWidget {
         self.pending_action.take()
     }
 
+    pub fn binary_mode(&self) -> bool {
+        self.binary_mode
+    }
+
+    pub fn set_metrics(&mut self, metrics: ResectionMetrics) {
+        self.metrics = metrics;
+    }
+
     pub fn show(&mut self, ui: &mut Ui, asset: &Asset) {
         let volumes = &asset.volumes;
+
         if volumes.is_empty() {
             self.enabled = false;
             ui.vertical_centered(|ui| {
@@ -117,9 +128,7 @@ impl ResectionWidget {
                             has_history,
                             Button::new(format!("{} Reset", icons::regular::TRASH)),
                         )
-                        .on_hover_text(
-                            "Clear the entire resection mask for the selected volume.",
-                        )
+                        .on_hover_text("Clear the entire resection mask for the selected volume.")
                         .clicked()
                     {
                         self.pending_action = Some(ResectionAction::Reset);
@@ -127,5 +136,50 @@ impl ResectionWidget {
                 });
                 ui.end_row();
             });
+
+        ui.separator();
+        ui.heading("Resection Metrics");
+
+        if self.metrics.near_tumor_warning {
+            let dist_str = self
+                .metrics
+                .min_sdf_mm
+                .map(|d| format!("{d:.2} mm"))
+                .unwrap_or_else(|| "<= 5.00 mm".to_string());
+            ui.colored_label(
+                Color32::from_rgb(235, 87, 87),
+                format!("⚠ Within 5 mm of tumor boundary (min: {dist_str})"),
+            );
+        }
+
+        Grid::new("ResectionMetricsGrid")
+            .num_columns(2)
+            .striped(true)
+            .show(ui, |ui| {
+                ui.label("Brain removed:");
+                ui.label(format!(
+                    "{:.2} cm³ ({:.2}%)",
+                    self.metrics.brain_removed_cm3, self.metrics.brain_removed_pct
+                ));
+                ui.end_row();
+
+                ui.label("Tumor removed:");
+                ui.label(format!("{:.2}%", self.metrics.tumor_removed_pct));
+                ui.end_row();
+
+                ui.label("Tumor left:");
+                ui.label(format!(
+                    "{:.2} / {:.2} cm³",
+                    self.metrics.tumor_left_cm3, self.metrics.total_tumor_cm3
+                ));
+                ui.end_row();
+
+                ui.label("Healthy brain removed:");
+                ui.label(format!("{:.2} cm³", self.metrics.healthy_removed_cm3));
+                ui.end_row();
+            });
+
+        ui.add_space(6.0);
+        ui.checkbox(&mut self.binary_mode, "Binary threshold (>= 128)");
     }
 }
