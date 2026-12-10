@@ -421,7 +421,13 @@ impl Asset {
         self.pending_change = true;
     }
 
-    /// Whether the volume with `volume_id` has any resection steps to undo or reset.
+    pub fn resection_spheres(&self, volume_id: u64) -> &[(UVec3, u32)] {
+        self.resection_history
+            .get(&volume_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
     pub fn has_resection_history(&self, volume_id: u64) -> bool {
         self.resection_history
             .get(&volume_id)
