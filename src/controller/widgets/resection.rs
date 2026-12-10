@@ -1,4 +1,4 @@
-use egui::{Button, Color32, ComboBox, Grid, Slider, Ui};
+use egui::{Button, Checkbox, Color32, ComboBox, Grid, Slider, Ui};
 
 use crate::{asset::Asset, controller::icons, metrics::ResectionMetrics};
 
@@ -11,11 +11,15 @@ pub enum ResectionAction {
 #[derive(Debug, Default)]
 pub struct ResectionWidget {
     enabled: bool,
+    /// Index into `asset.volumes` of the click layer (the first ticked volume).
     volume: usize,
     radius: u32,
     pending_action: Option<ResectionAction>,
     metrics: ResectionMetrics,
     binary_mode: bool,
+    /// Ids of the ticked volumes, in the order they were ticked.
+    /// The first one is the click layer; the others are cut at the same spot.
+    selected: Vec<u64>,
 }
 
 impl ResectionWidget {
@@ -34,8 +38,14 @@ impl ResectionWidget {
         self.enabled
     }
 
+    /// Index of the click layer: the volume the click ray is traced through.
     pub fn volume(&self) -> usize {
         self.volume
+    }
+
+    /// Ids of the other ticked volumes, cut at the same spot as the click layer.
+    pub fn linked_volumes(&self) -> &[u64] {
+        self.selected.get(1..).unwrap_or(&[])
     }
 
     pub fn take_action(&mut self) -> Option<ResectionAction> {
@@ -55,25 +65,49 @@ impl ResectionWidget {
 
         if volumes.is_empty() {
             self.enabled = false;
+            self.selected.clear();
             ui.vertical_centered(|ui| {
                 ui.weak("Open .nii.gz files using the [📂 open] button");
             });
             return;
         }
 
-        if self.volume >= volumes.len() {
-            self.volume = volumes.len() - 1;
+        // Forget volumes that have been removed.
+        self.selected
+            .retain(|id| volumes.iter().any(|v| v.settings().id == *id));
+        // Cut the first loaded volume by default.
+        if self.selected.is_empty() {
+            self.selected.push(volumes[0].settings().id);
         }
 
-        let volume_id = volumes[self.volume].settings().id;
-        let has_history = asset.has_resection_history(volume_id);
+        // The first ticked volume is the click layer.
+        let click_id = self.selected[0];
+        self.volume = volumes
+            .iter()
+            .position(|v| v.settings().id == click_id)
+            .unwrap_or(0);
+        let has_history = asset.has_resection_history(click_id);
+
+        let name_of = |id: u64| {
+            volumes
+                .iter()
+                .find(|v| v.settings().id == id)
+                .map(|v| v.settings().name.clone())
+                .unwrap_or_default()
+        };
+        let summary = self
+            .selected
+            .iter()
+            .map(|&id| name_of(id))
+            .collect::<Vec<_>>()
+            .join(", ");
 
         Grid::new("ResectionWidgetGrid")
             .num_columns(2)
             .show(ui, |ui| {
                 ui.label("Tool").on_hover_text(
-                    "Enable the resection tool to click on the selected volume \
-                     and add the hit region to a resection mask.",
+                    "Enable the resection tool to click on the selected volumes \
+                     and add the hit region to their resection masks.",
                 );
                 ui.toggle_value(
                     &mut self.enabled,
@@ -86,28 +120,37 @@ impl ResectionWidget {
                 ui.end_row();
 
                 ui.label("Radius")
-                    .on_hover_text("Brush radius in voxels (1 voxel = 1 mm on BraTS).");
+                    .on_hover_text("Brush radius in voxels (1 voxel = 1 mm on our scans).");
                 ui.add(Slider::new(&mut self.radius, 1..=20).suffix(" vox"));
                 ui.end_row();
 
-                ui.label("Volume")
-                    .on_hover_text("Volume on which resection takes place.");
-                ComboBox::from_id_salt("ResectionVolume")
-                    .selected_text(volumes[self.volume].settings().name.clone())
+                ui.label("Volumes")
+                    .on_hover_text("Volumes where the resection takes place.");
+                ComboBox::from_id_salt("ResectionVolumes")
+                    .selected_text(summary)
                     .width(ui.available_width())
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show_ui(ui, |ui| {
-                        for (index, volume) in volumes.iter().enumerate() {
-                            ui.selectable_value(
-                                &mut self.volume,
-                                index,
-                                volume.settings().name.clone(),
-                            );
+                        for volume in volumes.iter() {
+                            let id = volume.settings().id;
+                            let mut checked = self.selected.contains(&id);
+                            let label = volume.settings().name.clone();
+                            let can_change = !(checked && self.selected.len() == 1);
+                            let response =
+                                ui.add_enabled(can_change, Checkbox::new(&mut checked, label));
+                            if response.changed() {
+                                if checked {
+                                    self.selected.push(id);
+                                } else {
+                                    self.selected.retain(|&s| s != id);
+                                }
+                            }
                         }
                     });
                 ui.end_row();
 
                 ui.label("History")
-                    .on_hover_text("Undo the last resection step or reset the resection mask.");
+                    .on_hover_text("Undo the last resection step or reset the resection masks.");
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(
@@ -117,7 +160,7 @@ impl ResectionWidget {
                                 icons::regular::ARROW_COUNTER_CLOCKWISE
                             )),
                         )
-                        .on_hover_text("Undo the last resection step on the selected volume.")
+                        .on_hover_text("Undo the last resection step on the selected volumes.")
                         .clicked()
                     {
                         self.pending_action = Some(ResectionAction::Undo);
@@ -128,7 +171,7 @@ impl ResectionWidget {
                             has_history,
                             Button::new(format!("{} Reset", icons::regular::TRASH)),
                         )
-                        .on_hover_text("Clear the entire resection mask for the selected volume.")
+                        .on_hover_text("Clear the resection masks of the selected volumes.")
                         .clicked()
                     {
                         self.pending_action = Some(ResectionAction::Reset);
