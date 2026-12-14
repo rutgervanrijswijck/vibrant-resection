@@ -7,6 +7,7 @@ pub mod gpu;
 pub mod renderer;
 pub mod surface;
 pub mod util;
+pub mod metrics;
 
 pub use glam::*;
 

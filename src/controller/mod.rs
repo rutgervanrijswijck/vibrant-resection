@@ -13,7 +13,7 @@ use egui::{Align, CentralPanel, Frame, Layout, Ui};
 use egui::{Panel, Rect};
 use egui_dock::{DockArea, DockState, NodeIndex, Style as DockStyle};
 use event::{Event, MouseButton};
-use glam::Vec2;
+use glam::{IVec3, Vec2};
 use light::Light;
 use settings::Settings;
 use state::ControllerState;
@@ -30,6 +30,7 @@ use crate::controller::widgets::{
     tractography::TractographyWidget,
     volumes::VolumesWidget,
 };
+use crate::metrics::ResectionMetrics;
 use crate::{asset::Asset, file::FileStage, gpu::warmup, surface::accumulate::AccumulationStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -151,6 +152,58 @@ impl egui_dock::TabViewer for ControllerTabViewer<'_> {
             }
             Tab::Resection => {
                 self.resection_widget.show(ui, self.asset);
+
+                if let Some(volume) = self.asset.volumes.get(self.resection_widget.volume()) {
+                    let volume_id = volume.settings().id;
+                    let size = volume.size();
+                    let shape = [size.z as usize, size.y as usize, size.x as usize];
+                    let mut resected_frac = vec![0.0_f64; shape[0] * shape[1] * shape[2]];
+
+                    for &(center, radius) in self.asset.resection_spheres(volume_id) {
+                        let r = radius as i32;
+                        let r2 = r * r;
+                        for dz in -r..=r {
+                            for dy in -r..=r {
+                                for dx in -r..=r {
+                                    if dx * dx + dy * dy + dz * dz > r2 {
+                                        continue;
+                                    }
+                                    let p = center.as_ivec3() + IVec3::new(dx, dy, dz);
+                                    if p.x < 0 || p.y < 0 || p.z < 0 {
+                                        continue;
+                                    }
+                                    let (ux, uy, uz) = (p.x as usize, p.y as usize, p.z as usize);
+                                    if ux < shape[2] && uy < shape[1] && uz < shape[0] {
+                                        let idx = uz * (shape[1] * shape[2]) + uy * shape[2] + ux;
+                                        resected_frac[idx] = 1.0;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    let tumor_storage = vec![0_u8; volume.metrics_data().len()];
+                    let tumor = self
+                        .asset
+                        .volumes
+                        .iter()
+                        .find(|candidate| {
+                            candidate.settings().name.to_lowercase().contains("tumor")
+                        })
+                        .map_or(tumor_storage.as_slice(), |candidate| {
+                            candidate.metrics_data()
+                        });
+
+                    let metrics = ResectionMetrics::compute(
+                        volume.metrics_data(),
+                        tumor,
+                        &resected_frac,
+                        1.0,
+                        None,
+                        self.resection_widget.binary_mode(),
+                    );
+                    self.resection_widget.set_metrics(metrics);
+                }
             }
             Tab::Controls => {
                 self.controls_widget.show(ui);

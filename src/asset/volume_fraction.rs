@@ -151,6 +151,7 @@ pub struct VolumeFractionBuffer {
     texture: Texture,
     view: TextureView,
     size: UVec3,
+    metrics_data: Vec<u8>,
 
     transform: Mat4,
     transform_buffer: Buffer,
@@ -286,6 +287,11 @@ impl VolumeFractionBuffer {
             texture,
             view,
             size: file.size(),
+            metrics_data: file
+                .data()
+                .iter()
+                .map(|value| (value.to_f32().clamp(0.0, 1.0) * 255.0).round() as u8)
+                .collect(),
             transform,
             transform_buffer,
             settings,
@@ -296,6 +302,10 @@ impl VolumeFractionBuffer {
 
     pub fn size(&self) -> UVec3 {
         self.size
+    }
+
+    pub fn metrics_data(&self) -> &[u8] {
+        &self.metrics_data
     }
 
     pub fn view(&self) -> &TextureView {
