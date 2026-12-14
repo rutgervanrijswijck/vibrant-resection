@@ -100,8 +100,17 @@ impl Asset {
 
         if let Some(action) = controller.take_resection_action() {
             if let Some(volume) = self.volumes.get(controller.resection().volume()) {
-                let mut ids = vec![volume.settings().id];
-                ids.extend(controller.resection().linked_volumes().iter().copied());
+                let active_id = volume.settings().id;
+                let mut ids = vec![active_id];
+                ids.extend(
+                    controller
+                        .resection()
+                        .linked_volumes()
+                        .iter()
+                        .copied()
+                        .filter(|&id| id != active_id),
+                );
+
                 for id in ids {
                     match action {
                         ResectionAction::Undo => self.undo_resection(gpu, id),

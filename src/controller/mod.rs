@@ -33,6 +33,39 @@ use crate::controller::widgets::{
 use crate::metrics::ResectionMetrics;
 use crate::{asset::Asset, file::FileStage, gpu::warmup, surface::accumulate::AccumulationStatus};
 
+fn resection_fraction(asset: &Asset, volume_id: Option<u64>, shape: [usize; 3]) -> Vec<f64> {
+    let mut resected = vec![0.0; shape[0] * shape[1] * shape[2]];
+    let Some(volume_id) = volume_id else {
+        return resected;
+    };
+
+    for &(center, radius) in asset.resection_spheres(volume_id) {
+        let r = radius as i32;
+        let r2 = r * r;
+        for dz in -r..=r {
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx * dx + dy * dy + dz * dz > r2 {
+                        continue;
+                    }
+                    let p = center.as_ivec3() + IVec3::new(dx, dy, dz);
+                    if p.x < 0 || p.y < 0 || p.z < 0 {
+                        continue;
+                    }
+
+                    let (x, y, z) = (p.x as usize, p.y as usize, p.z as usize);
+                    if x < shape[2] && y < shape[1] && z < shape[0] {
+                        let index = z * shape[1] * shape[2] + y * shape[2] + x;
+                        resected[index] = resected[index].max(1.0);
+                    }
+                }
+            }
+        }
+    }
+
+    resected
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 enum Tab {
     Slicing,
@@ -153,51 +186,89 @@ impl egui_dock::TabViewer for ControllerTabViewer<'_> {
             Tab::Resection => {
                 self.resection_widget.show(ui, self.asset);
 
-                if let Some(volume) = self.asset.volumes.get(self.resection_widget.volume()) {
-                    let volume_id = volume.settings().id;
-                    let size = volume.size();
+                if let Some(ref_vol) = self
+                    .asset
+                    .volumes
+                    .iter()
+                    .find(|v| {
+                        let name = v.settings().name.to_lowercase();
+                        !name.contains("tumor")
+                            && name.contains("brain_mask")
+                            && v.metrics_data().len()
+                                == (v.size().x as usize)
+                                    * (v.size().y as usize)
+                                    * (v.size().z as usize)
+                    })
+                    .or_else(|| {
+                        self.asset.volumes.iter().find(|v| {
+                            let name = v.settings().name.to_lowercase();
+                            !name.contains("tumor")
+                                && name.contains("brain")
+                                && v.metrics_data().len()
+                                    == (v.size().x as usize)
+                                        * (v.size().y as usize)
+                                        * (v.size().z as usize)
+                        })
+                    })
+                    .or_else(|| {
+                        self.asset.volumes.iter().find(|v| {
+                            v.settings().name.to_lowercase().contains("tumor")
+                                && v.metrics_data().len()
+                                    == (v.size().x as usize)
+                                        * (v.size().y as usize)
+                                        * (v.size().z as usize)
+                        })
+                    })
+                    .or_else(|| self.asset.volumes.first())
+                {
+                    let size = ref_vol.size();
                     let shape = [size.z as usize, size.y as usize, size.x as usize];
-                    let mut resected_frac = vec![0.0_f64; shape[0] * shape[1] * shape[2]];
+                    let voxel_count = shape[0] * shape[1] * shape[2];
+                    let zero_mask = vec![0_u8; voxel_count];
 
-                    for &(center, radius) in self.asset.resection_spheres(volume_id) {
-                        let r = radius as i32;
-                        let r2 = r * r;
-                        for dz in -r..=r {
-                            for dy in -r..=r {
-                                for dx in -r..=r {
-                                    if dx * dx + dy * dy + dz * dz > r2 {
-                                        continue;
-                                    }
-                                    let p = center.as_ivec3() + IVec3::new(dx, dy, dz);
-                                    if p.x < 0 || p.y < 0 || p.z < 0 {
-                                        continue;
-                                    }
-                                    let (ux, uy, uz) = (p.x as usize, p.y as usize, p.z as usize);
-                                    if ux < shape[2] && uy < shape[1] && uz < shape[0] {
-                                        let idx = uz * (shape[1] * shape[2]) + uy * shape[2] + ux;
-                                        resected_frac[idx] = 1.0;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    let tumor_storage = vec![0_u8; volume.metrics_data().len()];
-                    let tumor = self
+                    let brain_volume = self
                         .asset
                         .volumes
                         .iter()
-                        .find(|candidate| {
-                            candidate.settings().name.to_lowercase().contains("tumor")
+                        .filter(|v| v.metrics_data().len() == voxel_count)
+                        .find(|v| {
+                            let name = v.settings().name.to_lowercase();
+                            name.contains("brain_mask") && !name.contains("tumor")
                         })
-                        .map_or(tumor_storage.as_slice(), |candidate| {
-                            candidate.metrics_data()
+                        .or_else(|| {
+                            self.asset
+                                .volumes
+                                .iter()
+                                .filter(|v| v.metrics_data().len() == voxel_count)
+                                .find(|v| {
+                                    let name = v.settings().name.to_lowercase();
+                                    name.contains("brain") && !name.contains("tumor")
+                                })
                         });
 
-                    let metrics = ResectionMetrics::compute(
-                        volume.metrics_data(),
+                    let tumor_volume = self.asset.volumes.iter().find(|v| {
+                        v.metrics_data().len() == voxel_count
+                            && v.settings().name.to_lowercase().contains("tumor")
+                    });
+
+                    let brain = brain_volume.map_or(zero_mask.as_slice(), |v| v.metrics_data());
+                    let tumor = tumor_volume.map_or(zero_mask.as_slice(), |v| v.metrics_data());
+                    let brain_resected = resection_fraction(
+                        self.asset,
+                        brain_volume.map(|v| v.settings().id),
+                        shape,
+                    );
+                    let tumor_resected = resection_fraction(
+                        self.asset,
+                        tumor_volume.map(|v| v.settings().id),
+                        shape,
+                    );
+
+                    let metrics = ResectionMetrics::compute_with_resections(
+                        brain,
                         tumor,
-                        &resected_frac,
+                        &brain_resected,
+                        &tumor_resected,
                         1.0,
                         None,
                         self.resection_widget.binary_mode(),
