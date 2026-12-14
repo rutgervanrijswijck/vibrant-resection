@@ -4,6 +4,7 @@ pub struct ResectionMetrics {
     pub total_tumor_cm3: f64,
     pub brain_removed_cm3: f64,
     pub brain_removed_pct: f64,
+    pub tumor_removed_cm3: f64,
     pub tumor_removed_pct: f64,
     pub tumor_left_cm3: f64,
     pub healthy_removed_cm3: f64,
@@ -26,10 +27,31 @@ impl ResectionMetrics {
         sdf_mm: Option<&[f32]>,
         binary: bool,
     ) -> Self {
+        Self::compute_with_resections(
+            brain_u8,
+            tumor_u8,
+            resected_frac,
+            resected_frac,
+            voxel_mm,
+            sdf_mm,
+            binary,
+        )
+    }
+
+    pub fn compute_with_resections(
+        brain_u8: &[u8],
+        tumor_u8: &[u8],
+        brain_resected_frac: &[f64],
+        tumor_resected_frac: &[f64],
+        voxel_mm: f64,
+        sdf_mm: Option<&[f32]>,
+        binary: bool,
+    ) -> Self {
         let len = brain_u8
             .len()
             .min(tumor_u8.len())
-            .min(resected_frac.len());
+            .min(brain_resected_frac.len())
+            .min(tumor_resected_frac.len());
         let voxel_cm3 = voxel_mm.powi(3) / 1000.0;
 
         let mut total_brain_occ = 0.0_f64;
@@ -40,31 +62,39 @@ impl ResectionMetrics {
 
         for i in 0..len {
             let b = if binary {
-                if brain_u8[i] >= 128 { 1.0 } else { 0.0 }
+                if brain_u8[i] >= 128 {
+                    1.0
+                } else {
+                    0.0
+                }
             } else {
                 brain_u8[i] as f64 / 255.0
             };
 
             let t = if binary {
-                if tumor_u8[i] >= 128 { 1.0 } else { 0.0 }
+                if tumor_u8[i] >= 128 {
+                    1.0
+                } else {
+                    0.0
+                }
             } else {
                 tumor_u8[i] as f64 / 255.0
             };
 
-            let healthy = (b - t).max(0.0);
-            let r = resected_frac[i].clamp(0.0, 1.0);
+            let brain_resected = brain_resected_frac[i].clamp(0.0, 1.0);
+            let tumor_resected = tumor_resected_frac[i].clamp(0.0, 1.0);
 
             total_brain_occ += b;
             total_tumor_occ += t;
-            brain_removed_occ += b * r;
-            tumor_removed_occ += t * r;
-            healthy_removed_occ += healthy * r;
+            brain_removed_occ += b * brain_resected;
+            tumor_removed_occ += t * tumor_resected;
+            healthy_removed_occ += b * (1.0 - t) * brain_resected;
         }
 
         let total_brain_cm3 = total_brain_occ * voxel_cm3;
         let total_tumor_cm3 = total_tumor_occ * voxel_cm3;
         let brain_removed_cm3 = brain_removed_occ * voxel_cm3;
-        let tumor_removed_cm3 = tumor_removed_occ * voxel_cm3;
+        let tumor_removed_cm3 = (tumor_removed_occ * voxel_cm3).clamp(0.0, total_tumor_cm3);
         let healthy_removed_cm3 = healthy_removed_occ * voxel_cm3;
 
         let brain_removed_pct = if total_brain_cm3 > 0.0 {
@@ -79,20 +109,24 @@ impl ResectionMetrics {
             0.0
         };
 
-        let tumor_left_cm3 = (total_tumor_cm3 - tumor_removed_cm3).max(0.0);
+        let tumor_left_cm3 = total_tumor_cm3 - tumor_removed_cm3;
 
         // S4: check proximity to tumor boundary (<= 5.0 mm) over resected/active voxels if SDF is provided
         let min_sdf_mm = sdf_mm.and_then(|sdf| {
-            let n = sdf.len().min(resected_frac.len());
+            let n = sdf
+                .len()
+                .min(brain_resected_frac.len())
+                .min(tumor_resected_frac.len());
             let mut min_d: Option<f32> = None;
             for i in 0..n {
-                if resected_frac[i] > 0.0 {
+                if brain_resected_frac[i] > 0.0 || tumor_resected_frac[i] > 0.0 {
                     let d = sdf[i];
                     if d.is_finite() {
                         min_d = Some(min_d.map_or(d, |cur: f32| cur.min(d)));
                     }
                 }
             }
+
             min_d
         });
 
@@ -103,6 +137,7 @@ impl ResectionMetrics {
             total_tumor_cm3,
             brain_removed_cm3,
             brain_removed_pct,
+            tumor_removed_cm3,
             tumor_removed_pct,
             tumor_left_cm3,
             healthy_removed_cm3,
@@ -141,5 +176,87 @@ impl ResectionMetrics {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ResectionMetrics;
+
+    #[test]
+    fn conserves_tumor_volume_and_separates_healthy_brain() {
+        let brain = [204, 204];
+        let tumor = [0, 128];
+        let resected = [1.0, 1.0];
+
+        let metrics = ResectionMetrics::compute(&brain, &tumor, &resected, 10.0, None, false);
+
+        let tumor_weight = 128.0 / 255.0;
+        let expected_brain_removed = 0.8 + 0.8;
+        let expected_healthy_removed = 0.8 + 0.8 * (1.0 - tumor_weight);
+        assert!((metrics.brain_removed_cm3 - expected_brain_removed).abs() < 1e-12);
+        assert_eq!(metrics.brain_removed_pct, 100.0);
+        assert!((metrics.healthy_removed_cm3 - expected_healthy_removed).abs() < 1e-12);
+        assert!(metrics.brain_removed_cm3 >= metrics.healthy_removed_cm3);
+        assert_eq!(metrics.tumor_removed_pct, 100.0);
+        assert_eq!(metrics.tumor_left_cm3, 0.0);
+        assert!(
+            (metrics.tumor_removed_pct
+                - metrics.tumor_removed_cm3 / metrics.total_tumor_cm3 * 100.0)
+                .abs()
+                < 1e-12
+        );
+        assert!(
+            (metrics.tumor_removed_cm3 + metrics.tumor_left_cm3 - metrics.total_tumor_cm3).abs()
+                < 1e-12
+        );
+    }
+
+    #[test]
+    fn healthy_only_resection_leaves_tumor_metrics_unchanged() {
+        let brain = [255, 255];
+        let tumor = [0, 255];
+        let resected = [1.0, 0.0];
+
+        let metrics = ResectionMetrics::compute(&brain, &tumor, &resected, 1.0, None, true);
+
+        assert_eq!(metrics.brain_removed_cm3, 0.001);
+        assert_eq!(metrics.tumor_removed_pct, 0.0);
+        assert_eq!(metrics.tumor_left_cm3, 0.001);
+        assert_eq!(metrics.healthy_removed_cm3, 0.001);
+    }
+
+    #[test]
+    fn brain_resection_does_not_change_tumor_metrics() {
+        let brain = [255, 255];
+        let tumor = [0, 255];
+        let brain_resected = [0.0, 1.0];
+        let tumor_resected = [0.0, 0.0];
+
+        let metrics = ResectionMetrics::compute_with_resections(
+            &brain,
+            &tumor,
+            &brain_resected,
+            &tumor_resected,
+            1.0,
+            None,
+            true,
+        );
+
+        assert_eq!(metrics.brain_removed_cm3, 0.001);
+        assert_eq!(metrics.tumor_removed_pct, 0.0);
+        assert_eq!(metrics.tumor_left_cm3, 0.001);
+
+        let tumor_metrics = ResectionMetrics::compute_with_resections(
+            &brain,
+            &[0, 255],
+            &[0.0, 0.0],
+            &[0.0, 1.0],
+            1.0,
+            None,
+            true,
+        );
+        assert_eq!(tumor_metrics.tumor_removed_pct, 100.0);
+        assert_eq!(tumor_metrics.tumor_left_cm3, 0.0);
     }
 }

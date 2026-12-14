@@ -86,7 +86,10 @@ impl ResectionWidget {
             .iter()
             .position(|v| v.settings().id == click_id)
             .unwrap_or(0);
-        let has_history = asset.has_resection_history(click_id);
+        let has_history = self
+            .selected
+            .iter()
+            .any(|&id| asset.has_resection_history(id));
 
         let name_of = |id: u64| {
             volumes
