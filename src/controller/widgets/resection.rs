@@ -20,6 +20,8 @@ pub struct ResectionWidget {
     /// Ids of the ticked volumes, in the order they were ticked.
     /// The first one is the click layer; the others are cut at the same spot.
     selected: Vec<u64>,
+    /// Volumes the widget has already seen, so newly loaded ones get ticked once.
+    seen: Vec<u64>,
 }
 
 impl ResectionWidget {
@@ -46,6 +48,11 @@ impl ResectionWidget {
     /// Ids of the other ticked volumes, cut at the same spot as the click layer.
     pub fn linked_volumes(&self) -> &[u64] {
         self.selected.get(1..).unwrap_or(&[])
+    }
+
+    /// Ids of all ticked volumes.
+    pub fn selected_volumes(&self) -> &[u64] {
+        &self.selected
     }
 
     pub fn take_action(&mut self) -> Option<ResectionAction> {
@@ -75,7 +82,16 @@ impl ResectionWidget {
         // Forget volumes that have been removed.
         self.selected
             .retain(|id| volumes.iter().any(|v| v.settings().id == *id));
-        // Cut the first loaded volume by default.
+
+        // Tick newly loaded volumes by default (in loading order).
+        for volume in volumes.iter() {
+            let id = volume.settings().id;
+            if !self.seen.contains(&id) {
+                self.seen.push(id);
+                self.selected.push(id);
+            }
+        }
+        // Always keep at least one volume ticked.
         if self.selected.is_empty() {
             self.selected.push(volumes[0].settings().id);
         }
